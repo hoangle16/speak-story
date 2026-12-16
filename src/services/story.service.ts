@@ -29,7 +29,8 @@ const formatUrl = (
 const normalizeContent = (content: string): string => {
   return content
     .replace(/·/g, "")
-    .replace(/\s{2,}/g, " ") 
+    .replace(/[^\S\n]+/g, " ")
+    .replace(/\s*\n\s*/g, "\n")
     .trim();
 };
 
@@ -87,6 +88,20 @@ const extractChapterInfo = (
 
 const extractText = ($: cheerio.CheerioAPI, selector: string): string => {
   return $(selector).text().trim();
+};
+
+// Unlike .text(), keeps <br> and block element boundaries as "\n" so the TTS
+// splitter knows where paragraphs end.
+const extractContent = (html: string, selector: string): string => {
+  const $ = cheerio.load(html);
+  const root = $(selector);
+  root.find("script, style").remove();
+  root.find("br").replaceWith("\n");
+  root
+    .find("p, div, h1, h2, h3, h4, h5, h6, li, blockquote")
+    .before("\n")
+    .after("\n");
+  return root.text().trim();
 };
 
 // Puppeteer helpers
@@ -160,8 +175,8 @@ const scrapeWithPuppeteer = async (
       liveDomain = undefined;
     }
 
-    let content = await getElementTextWithPuppeteer(
-      page,
+    let content = extractContent(
+      await page.content(),
       config.selectors.content
     );
     if (content?.length <= 0) {
@@ -234,7 +249,7 @@ const scrapeWithCheerio = async (
 ): Promise<StoryContent> => {
   const $ = cheerio.load(html);
 
-  let content = extractText($, config.selectors.content);
+  let content = extractContent(html, config.selectors.content);
   if (content.length <= 0) {
     throw new Error("Couldn't extract content");
   }

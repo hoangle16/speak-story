@@ -2,7 +2,8 @@ import axios from "axios";
 import { Readable } from "stream";
 import { TTSOptions, Voice } from "../../interfaces/tts.interface";
 import { log } from "../../utils/log";
-import { streamChunksInOrder, splitTextIntoChunks } from "./stream-utils";
+import { streamChunksInOrder } from "./stream-utils";
+import { splitForGoogle } from "./google-splitter";
 
 // NOTE: Google Translate's "translate_tts" endpoint is an unofficial, reverse
 // engineered API (not the real Google Cloud TTS). It only exposes a single,
@@ -125,14 +126,13 @@ const processChunkWithRetry = async (
 export const getTTSStream = async ({ text }: TTSOptions): Promise<Readable> => {
   log.info(`[GTTS] Starting TTS streaming for ${text.length} chars`);
 
-  const cleanText = text.replace(/\s+/g, " ").trim();
-  if (!cleanText) {
+  // Google's endpoint has a hard ~200 char limit per request. Split the raw
+  // text: newlines are paragraph boundaries and must still be present here.
+  const chunks = splitForGoogle(text);
+  if (chunks.length === 0) {
     throw new Error("Text is empty or invalid");
   }
 
-  // Google's endpoint has a hard ~200 char limit per request, so chunks must
-  // stay small.
-  const chunks = splitTextIntoChunks(cleanText, 80);
   log.info(`[GTTS] Split into ${chunks.length} chunks`);
 
   return streamChunksInOrder(chunks, processChunkWithRetry, {
