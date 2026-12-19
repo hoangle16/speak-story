@@ -1,10 +1,27 @@
 import { ThemeManager } from "./theme-manager.js";
 
+// Config values can originate from third-party pages (auto-detect), so never
+// put them into innerHTML unescaped.
+const esc = (v) =>
+  String(v ?? "").replace(
+    /[&<>"']/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]
+  );
+
+const isAuto = (c) => !!c.autoDetected;
+const hasPendingAliases = (c) => (c.autoAliases || []).length > 0;
+// Needs an admin look: auto-detected and not confirmed yet, or has aliases the
+// system added on its own.
+const needsReview = (c) => (isAuto(c) && !c.verified) || hasPendingAliases(c);
+
 class ConfigManager {
   constructor() {
     this.configs = {};
     this.isEditing = false;
     this.currentKey = null;
+    this.filter = "all";
+    this.testKey = null;
+    this.testPassed = false;
     this.init();
   }
 
@@ -55,6 +72,22 @@ class ConfigManager {
       this.closeForm();
     });
 
+    document.getElementById("statusFilter").addEventListener("change", (e) => {
+      this.filter = e.target.value;
+      this.renderTable();
+    });
+
+    // Test / verify modal
+    document
+      .getElementById("testRunBtn")
+      .addEventListener("click", () => this.runTest());
+    document
+      .getElementById("testCloseBtn")
+      .addEventListener("click", () => this.closeTest());
+    document
+      .getElementById("testVerifyBtn")
+      .addEventListener("click", () => this.setVerified(this.testKey, true, true));
+
     // Form submit
     document.getElementById("configForm").addEventListener("submit", (e) => {
       e.preventDefault();
@@ -88,33 +121,227 @@ class ConfigManager {
     }
   }
 
+  // fetch with auth header; refreshes the token once on 401.
+  async authFetch(url, options = {}) {
+    const doFetch = () =>
+      fetch(url, { ...options, headers: this.getAuthHeaders() });
+    let response = await doFetch();
+    if (response.status === 401 && (await this.handleTokenRefresh())) {
+      response = await doFetch();
+    }
+    return response;
+  }
+
+  matchesFilter(config) {
+    switch (this.filter) {
+      case "review":
+        return needsReview(config);
+      case "verified":
+        return isAuto(config) && !!config.verified;
+      case "manual":
+        return !isAuto(config);
+      default:
+        return true;
+    }
+  }
+
+  updateFilterLabels() {
+    const all = Object.values(this.configs);
+    const counts = {
+      all: all.length,
+      review: all.filter(needsReview).length,
+      verified: all.filter((c) => isAuto(c) && c.verified).length,
+      manual: all.filter((c) => !isAuto(c)).length,
+    };
+    const labels = {
+      all: "Tất cả",
+      review: "Cần xem lại",
+      verified: "Auto đã xác nhận",
+      manual: "Thủ công",
+    };
+    document.querySelectorAll("#statusFilter option").forEach((opt) => {
+      opt.textContent = `${labels[opt.value]} (${counts[opt.value]})`;
+    });
+  }
+
+  statusBadge(config) {
+    if (!isAuto(config)) {
+      return '<span class="badge badge-manual" title="Selector do bạn nhập tay">Thủ công</span>';
+    }
+    const when = config.detectedAt
+      ? new Date(config.detectedAt).toLocaleString()
+      : "";
+    return config.verified
+      ? `<span class="badge badge-ok" title="Đã xác nhận ${esc(
+          config.verifiedAt ? new Date(config.verifiedAt).toLocaleString() : ""
+        )}">Auto · đã xác nhận</span>`
+      : `<span class="badge badge-pending" title="Tự phát hiện ${esc(
+          when
+        )}. Hãy Test rồi Xác nhận.">Auto · chờ xác nhận</span>`;
+  }
+
+  aliasesHtml(config) {
+    const auto = new Set(config.autoAliases || []);
+    const list = config.aliases || [];
+    if (!list.length) return "-";
+    return list
+      .map(
+        (a) =>
+          esc(a) +
+          (auto.has(a)
+            ? '<span class="badge badge-pending badge-sm" title="Hệ thống tự thêm, chưa xác nhận">auto</span>'
+            : "")
+      )
+      .join(", ");
+  }
+
   renderTable() {
     const tbody = document.getElementById("configTableBody");
     tbody.innerHTML = "";
+    this.updateFilterLabels();
 
-    Object.entries(this.configs).forEach(([key, config]) => {
-      const row = document.createElement("tr");
-      row.className = "hover:bg-gray-50 dark:hover:bg-gray-700";
-      row.innerHTML = `
-                  <td class="px-6 py-4 whitespace-nowrap text-gray-900 dark:text-white">${key}</td>
-                  <td class="px-6 py-4 whitespace-nowrap text-gray-900 dark:text-white">${config.domain}</td>
-                  <td class="px-6 py-4 whitespace-nowrap text-gray-500 dark:text-gray-400 text-sm">${(config.aliases || []).join(", ") || "-"}</td>
+    Object.entries(this.configs)
+      .filter(([, config]) => this.matchesFilter(config))
+      // things that need attention first
+      .sort(
+        ([ka, a], [kb, b]) =>
+          Number(needsReview(b)) - Number(needsReview(a)) || ka.localeCompare(kb)
+      )
+      .forEach(([key, config]) => {
+        const row = document.createElement("tr");
+        row.className = "hover:bg-gray-50 dark:hover:bg-gray-700";
+        const review = needsReview(config);
+        row.innerHTML = `
+                  <td class="px-6 py-4 whitespace-nowrap text-gray-900 dark:text-white">${esc(key)}</td>
+                  <td class="px-6 py-4 whitespace-nowrap text-gray-900 dark:text-white">${esc(config.domain)}</td>
+                  <td class="px-6 py-4 whitespace-nowrap">${this.statusBadge(config)}</td>
+                  <td class="px-6 py-4 text-gray-500 dark:text-gray-400 text-sm">${this.aliasesHtml(config)}</td>
                   <td class="px-6 py-4 whitespace-nowrap">
+                      <button class="btn-test mr-3 test-btn">Test</button>
+                      ${
+                        review
+                          ? '<button class="btn-verify mr-3 verify-btn">Xác nhận</button>'
+                          : isAuto(config)
+                            ? '<button class="text-gray-500 hover:text-gray-700 mr-3 unverify-btn">Bỏ xác nhận</button>'
+                            : ""
+                      }
                       <button class="text-blue-600 hover:text-blue-800 mr-3 edit-btn">Edit</button>
                       <button class="text-red-600 hover:text-red-800 delete-btn">Delete</button>
                   </td>
               `;
 
-      // Add event listeners for edit and delete buttons
-      row
-        .querySelector(".edit-btn")
-        .addEventListener("click", () => this.editConfig(key));
-      row
-        .querySelector(".delete-btn")
-        .addEventListener("click", () => this.deleteConfig(key));
+        row.querySelector(".test-btn").addEventListener("click", () => this.openTest(key));
+        row.querySelector(".verify-btn")?.addEventListener("click", () => this.setVerified(key, true));
+        row.querySelector(".unverify-btn")?.addEventListener("click", () => this.setVerified(key, false));
+        row.querySelector(".edit-btn").addEventListener("click", () => this.editConfig(key));
+        row.querySelector(".delete-btn").addEventListener("click", () => this.deleteConfig(key));
 
-      tbody.appendChild(row);
-    });
+        tbody.appendChild(row);
+      });
+
+    if (!tbody.children.length) {
+      tbody.innerHTML =
+        '<tr><td colspan="5" class="px-6 py-6 text-center text-gray-500 dark:text-gray-400">Không có config nào.</td></tr>';
+    }
+  }
+
+  // ---- verify / test ----
+
+  async setVerified(key, verified, fromModal = false) {
+    try {
+      const response = await this.authFetch(
+        `/api/selectors/configs/${encodeURIComponent(key)}/verify`,
+        { method: "POST", body: JSON.stringify({ verified }) }
+      );
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      await this.loadConfigs();
+      if (fromModal) this.closeTest();
+    } catch (error) {
+      console.error("Error updating verification:", error);
+      alert("Không cập nhật được trạng thái xác nhận");
+    }
+  }
+
+  openTest(key) {
+    const config = this.configs[key];
+    this.testKey = key;
+    this.testPassed = false;
+    document.getElementById("testTitle").textContent = `Test selector: ${key}`;
+    document.getElementById("testMeta").textContent = isAuto(config)
+      ? `Auto-detect từ ${config.detectedFrom || config.domain}`
+      : "Config nhập tay";
+    document.getElementById("testUrl").value = config.detectedFrom || "";
+    document.getElementById("testResult").innerHTML = "";
+    this.updateVerifyButton();
+    const modal = document.getElementById("testModal");
+    modal.classList.remove("hidden");
+    modal.classList.add("flex");
+  }
+
+  closeTest() {
+    const modal = document.getElementById("testModal");
+    modal.classList.add("hidden");
+    modal.classList.remove("flex");
+    this.testKey = null;
+  }
+
+  updateVerifyButton() {
+    const config = this.configs[this.testKey];
+    const btn = document.getElementById("testVerifyBtn");
+    // only offer confirmation when it means something, and after a clean run
+    const show = config && needsReview(config) && this.testPassed;
+    btn.classList.toggle("hidden", !show);
+  }
+
+  async runTest() {
+    const url = document.getElementById("testUrl").value.trim();
+    const out = document.getElementById("testResult");
+    const btn = document.getElementById("testRunBtn");
+    this.testPassed = false;
+    this.updateVerifyButton();
+    if (!url) {
+      out.textContent = "Nhập link chương để chạy thử.";
+      return;
+    }
+    btn.disabled = true;
+    out.textContent = "Đang scrape...";
+    try {
+      const response = await this.authFetch(
+        `/api/selectors/configs/${encodeURIComponent(this.testKey)}/test`,
+        { method: "POST", body: JSON.stringify({ url }) }
+      );
+      const data = await response.json().catch(() => ({}));
+      out.innerHTML = "";
+      const add = (label, text, cls = "") => {
+        const wrap = document.createElement("div");
+        const l = document.createElement("div");
+        l.className = "font-medium";
+        l.textContent = label;
+        const v = document.createElement("div");
+        v.className = "test-box " + cls;
+        v.textContent = text;
+        wrap.append(l, v);
+        out.appendChild(wrap);
+      };
+      if (!response.ok || !data.ok) {
+        add("Lỗi", data.error || `HTTP ${response.status}`);
+        return;
+      }
+      const link = (c) => (c?.url ? c.url : "(không có)");
+      add("Tiêu đề", data.title || "(trống)");
+      add("Độ dài nội dung", `${data.contentLength} ký tự (cách lấy chương sau/trước: ${data.method === "chapterNumber" ? "theo số chương" : "theo selector"})`);
+      add("Đầu nội dung", data.head);
+      add("Cuối nội dung (kiểm tra có dính comment/quảng cáo không)", data.tail);
+      add("Chương sau", link(data.nextChapter));
+      add("Chương trước", link(data.prevChapter));
+      this.testPassed = data.contentLength >= 200;
+      if (!this.testPassed) add("Cảnh báo", "Nội dung quá ngắn, selector có thể sai.");
+      this.updateVerifyButton();
+    } catch (error) {
+      out.textContent = "Lỗi: " + error.message;
+    } finally {
+      btn.disabled = false;
+    }
   }
 
   showForm() {

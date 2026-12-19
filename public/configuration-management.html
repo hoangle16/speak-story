@@ -32,6 +32,39 @@
         font-size: 0.875rem;
         margin-top: 0.25rem;
       }
+      .cfg-gap2 { gap: 0.5rem; }
+      .cfg-gap3 { gap: 0.75rem; }
+      .cfg-stack3 > * + * { margin-top: 0.75rem; }
+      .badge {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 9999px;
+        font-size: 12px;
+        font-weight: 600;
+        line-height: 1.5;
+        white-space: nowrap;
+      }
+      .btn-test { color: #16a34a; }
+      .btn-test:hover { color: #166534; }
+      .btn-verify { color: #d97706; }
+      .btn-verify:hover { color: #92400e; }
+      .badge-manual { background: #e5e7eb; color: #374151; }
+      .badge-pending { background: #fef3c7; color: #92400e; }
+      .badge-ok { background: #d1fae5; color: #065f46; }
+      .dark .badge-manual { background: #374151; color: #e5e7eb; }
+      .dark .badge-pending { background: #78350f; color: #fde68a; }
+      .dark .badge-ok { background: #064e3b; color: #a7f3d0; }
+      .badge-sm { font-size: 10px; padding: 0 6px; margin-left: 4px; }
+      .test-box {
+        font-size: 0.8125rem;
+        white-space: pre-wrap;
+        word-break: break-word;
+        padding: 0.5rem 0.75rem;
+        border-radius: 0.375rem;
+        background: #f3f4f6;
+        color: #111827;
+      }
+      .dark .test-box { background: #374151; color: #f3f4f6; }
       input[type="number"]::-webkit-inner-spin-button,
       input[type="number"]::-webkit-outer-spin-button {
         -webkit-appearance: none;
@@ -120,6 +153,13 @@
           <h2 class="text-xl font-semibold text-gray-900 dark:text-white">
             Configurations Management
           </h2>
+          <div class="flex items-center cfg-gap3">
+          <select id="statusFilter" class="mt-1 block px-3 py-2 bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 dark:text-white text-sm" aria-label="Filter configs">
+            <option value="all">Tất cả</option>
+            <option value="review">Cần xem lại</option>
+            <option value="verified">Auto đã xác nhận</option>
+            <option value="manual">Thủ công</option>
+          </select>
           <button
             id="addConfigBtn"
             class="inline-flex items-center px-4 py-2 bg-blue-600 text-white text-sm font-medium rounded-md hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 transition-colors duration-200"
@@ -139,6 +179,7 @@
             </svg>
             Add New Config
           </button>
+          </div>
         </div>
         <div class="overflow-x-auto">
           <table class="w-full">
@@ -153,6 +194,11 @@
                   class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider"
                 >
                   Domain
+                </th>
+                <th
+                  class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider"
+                >
+                  Source
                 </th>
                 <th
                   class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider"
@@ -506,6 +552,37 @@
           >
             Save Changes
           </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Test / verify modal -->
+    <div
+      id="testModal"
+      class="fixed inset-0 bg-gray-500 bg-opacity-75 items-center justify-center hidden"
+    >
+      <div
+        class="relative bg-white dark:bg-gray-800 rounded-lg max-w-2xl w-full mx-auto mt-10 mb-10 shadow-xl"
+      >
+        <div class="px-6 py-4 border-b border-gray-200 dark:border-gray-700">
+          <h3 id="testTitle" class="text-xl font-semibold text-gray-900 dark:text-white">Test</h3>
+          <p id="testMeta" class="text-sm text-gray-500 dark:text-gray-400 mt-1"></p>
+        </div>
+        <div class="px-6 py-4 space-y-4 overflow-y-auto" style="max-height: calc(100vh - 260px)">
+          <div>
+            <label for="testUrl" class="block text-sm font-medium text-gray-700 dark:text-gray-300">
+              Link một chương của site này
+            </label>
+            <div class="flex cfg-gap2">
+              <input type="url" id="testUrl" class="mt-1 block px-3 py-2 bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 dark:text-white text-sm w-full" placeholder="https://..." />
+              <button type="button" id="testRunBtn" class="px-4 py-2 bg-blue-600 text-white text-sm font-medium rounded-md hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 transition-colors duration-200 whitespace-nowrap">Chạy thử</button>
+            </div>
+          </div>
+          <div id="testResult" class="cfg-stack3 text-sm text-gray-700 dark:text-gray-200"></div>
+        </div>
+        <div class="px-6 py-4 rounded-b-lg flex justify-end space-x-3">
+          <button type="button" id="testCloseBtn" class="px-4 py-2 bg-white dark:bg-gray-600 text-gray-700 dark:text-gray-200 text-sm font-medium rounded-md border border-gray-300 dark:border-gray-500 hover:bg-gray-50 dark:hover:bg-gray-500 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 transition-colors duration-200">Đóng</button>
+          <button type="button" id="testVerifyBtn" class="px-4 py-2 bg-blue-600 text-white text-sm font-medium rounded-md hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 transition-colors duration-200 hidden">Xác nhận selector OK</button>
         </div>
       </div>
     </div>

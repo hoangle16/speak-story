@@ -11,5 +11,7 @@ router.get("/configs/:key", configController.getConfig);
 router.post("/configs/:key", configController.addConfig);
 router.put("/configs/:key", configController.updateConfig);
 router.delete("/configs/:key", configController.removeConfig);
+router.post("/configs/:key/verify", configController.verifyConfig);
+router.post("/configs/:key/test", configController.testConfig);
 
 export default router;

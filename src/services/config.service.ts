@@ -135,6 +135,22 @@ export const configService = {
     );
   },
 
+  /**
+   * Marks a config as reviewed by an admin (or un-marks it). Confirming also
+   * approves any aliases the system added automatically.
+   */
+  async setVerified(key: string, verified: boolean): Promise<boolean> {
+    const ref = db.ref(CONFIG_REF).child(key);
+    const snapshot = await ref.once("value");
+    if (!snapshot.exists()) return false;
+    await ref.update(
+      verified
+        ? { verified: true, verifiedAt: Date.now(), autoAliases: null }
+        : { verified: false, verifiedAt: null }
+    );
+    return true;
+  },
+
   // ---- Domain / alias resolution (cached) ----
 
   /** Keeps an in-memory cache of all configs warm via a realtime listener. */
@@ -196,9 +212,10 @@ export const configService = {
     if (alreadyKnown) return;
 
     const aliases = [...existingAliases, normalized];
+    const autoAliases = [...(config.autoAliases || []), normalized];
 
     try {
-      await this.updateConfig(key, { aliases });
+      await this.updateConfig(key, { aliases, autoAliases });
       log.info(`[ConfigService] Registered "${normalized}" as alias of "${key}"`);
     } catch (error) {
       log.error(`[ConfigService] Failed to register alias "${normalized}" for "${key}":`, error);
