@@ -6,6 +6,7 @@ import { TimerHandler } from "./timer-handler.js";
 import { TTSSettings } from "./tts-settings.js";
 import { isValidUrl } from "./utils.js";
 import { PrefetchManager } from "./prefetch-manager.js";
+import { TtsMonitor } from "./tts-monitor.js";
 
 document.addEventListener("DOMContentLoaded", async () => {
   const themeManager = new ThemeManager();
@@ -63,6 +64,11 @@ document.addEventListener("DOMContentLoaded", async () => {
     form
   );
   const prefetchManager = new PrefetchManager(audioHandler, chapterNavigator);
+  const ttsMonitor = new TtsMonitor(document.getElementById("ttsWarning"), {
+    onRegenerate: () => form.dispatchEvent(new Event("submit")),
+    isReady: () => audioHandler.isAudioLoaded,
+    applyAudio: (items) => audioHandler.insertAudio(items),
+  });
   const timerHandler = new TimerHandler(audioPlayer, timerDisplay);
   timerHandler.init();
 
@@ -149,6 +155,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     await audioHandler.reset();
     prefetchManager.resetPrefetch();
+    ttsMonitor.clear();
     
     // Only update URL parameter for link mode
     if (currentMode === "link") {
@@ -187,6 +194,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
       resultDiv.textContent = "Loading...";
 
+      ttsMonitor.watch(response);
       chapterNavigator.update(response, createNavigationUI);
       const reader = response.body.getReader();
 
@@ -257,6 +265,7 @@ document.addEventListener("DOMContentLoaded", async () => {
           throw new Error("Prefetch has failed!");
         }
 
+        ttsMonitor.watch(response);
         chapterNavigator.update(response, createNavigationUI);
         updateUrlParameter("chapterUrl", nextChapter.url);
         chapterUrlInput.value = nextChapter.url;
@@ -324,6 +333,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Cleanup
   return () => {
+    ttsMonitor.clear();
     audioHandler.cleanup();
     themeManager.cleanup();
     timerHandler.cleanup();

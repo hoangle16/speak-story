@@ -1,8 +1,18 @@
 import { Request, Response } from "express";
 import * as ttsService from "../services/tts.service";
 import * as storyService from "../services/story.service";
+import { MAX_RETRIES_PER_JOB, getJob, registerJob } from "../services/tts-jobs";
 import { log } from "../utils/log";
 import { Chapter } from "../interfaces/scraper.interface";
+
+// The audio headers (Content-Type: audio/mp3, Transfer-Encoding: chunked) are
+// set before synthesis starts. If we then have to answer with a JSON error
+// those must go, otherwise strict HTTP clients reject the response.
+const sendJsonError = (res: Response, status: number, body: object): void => {
+  res.removeHeader("Transfer-Encoding");
+  res.removeHeader("Content-Type");
+  res.status(status).json(body);
+};
 
 export const getVoices = async (req: Request, res: Response): Promise<void> => {
   try {
@@ -97,6 +107,10 @@ export const convertTextToSpeech = async (
       provider,
     });
 
+    // Let the client look up afterwards which passages (if any) were skipped.
+    registerJob(audioStream);
+    res.setHeader("X-TTS-Job", audioStream.report.id);
+
     let streamEnded = false;
     let streamError = false;
     let bytesStreamed = 0;
@@ -182,7 +196,7 @@ export const convertTextToSpeech = async (
       
       try {
         if (!res.headersSent) {
-          res.status(500).json({ 
+          sendJsonError(res, 500, { 
             message: "Error streaming audio",
             error: err instanceof Error ? err.message : "Unknown streaming error"
           });
@@ -204,7 +218,7 @@ export const convertTextToSpeech = async (
         
         try {
           if (!res.headersSent) {
-            res.status(408).json({ message: "Stream timeout" });
+            sendJsonError(res, 408, { message: "Stream timeout" });
           } else if (!res.destroyed) {
             res.end();
           }
@@ -227,7 +241,7 @@ export const convertTextToSpeech = async (
     
     try {
       if (!res.headersSent) {
-        res.status(500).json({ 
+        sendJsonError(res, 500, { 
           message: errorMessage,
           timestamp: new Date().toISOString(),
           chapterUrl: chapterUrl || undefined,
@@ -238,5 +252,90 @@ export const convertTextToSpeech = async (
     } catch (responseError) {
       log.error("Error sending error response:", responseError);
     }
+  }
+};
+export const getTTSStatus = (req: Request, res: Response): void => {
+  const job = getJob(req.params.id);
+  if (!job) {
+    res.status(404).json({ message: "Unknown or expired job" });
+    return;
+  }
+  res.setHeader("Cache-Control", "no-store");
+  res.json(job.report);
+};
+
+const RETRY_CONCURRENCY = 2;
+const RETRY_DEADLINE_MS = 75_000; // keep the request under typical proxy timeouts
+
+/**
+ * Re-synthesizes only the passages that were skipped. Returns the new audio
+ * (base64) with the byte offset where each piece must be inserted into the
+ * audio the client already has; passages that still fail stay in `failed`.
+ */
+export const retryFailedChunks = async (
+  req: Request,
+  res: Response
+): Promise<void> => {
+  const job = getJob(req.params.id);
+  if (!job) {
+    res.status(404).json({ message: "Unknown or expired job" });
+    return;
+  }
+  if (job.report.state !== "done") {
+    res.status(409).json({ message: "Conversion is not finished yet" });
+    return;
+  }
+  if (job.retrying) {
+    res.status(409).json({ message: "A retry is already running" });
+    return;
+  }
+  if (job.retries >= MAX_RETRIES_PER_JOB) {
+    res.status(429).json({ message: "Too many retries for this chapter" });
+    return;
+  }
+
+  job.retrying = true;
+  job.retries++;
+  try {
+    const targets = job.report.failed.filter((f) => typeof f.offset === "number");
+    const results: { index: number; offset: number; audio: string }[] = [];
+    const recovered = new Set<(typeof targets)[number]>();
+    const deadline = Date.now() + RETRY_DEADLINE_MS;
+
+    let next = 0;
+    const worker = async () => {
+      while (next < targets.length && Date.now() < deadline) {
+        const f = targets[next++];
+        const r = await job.retryText(f.text, f.index - 1);
+        if (r.buf) {
+          recovered.add(f);
+          results.push({
+            index: f.index,
+            offset: f.offset as number,
+            audio: r.buf.toString("base64"),
+          });
+        } else {
+          f.reason = r.reason;
+        }
+      }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(RETRY_CONCURRENCY, targets.length) }, worker)
+    );
+
+    job.report.failed = job.report.failed.filter((f) => !recovered.has(f));
+    log.info(
+      `[TTS] Retry of job ${job.report.id}: recovered ${results.length}/${targets.length}`
+    );
+    res.json({
+      results: results.sort((a, b) => a.offset - b.offset || a.index - b.index),
+      failed: job.report.failed,
+      state: job.report.state,
+    });
+  } catch (err) {
+    log.error("Error retrying failed chunks:", err);
+    res.status(500).json({ message: "Retry failed" });
+  } finally {
+    job.retrying = false;
   }
 };

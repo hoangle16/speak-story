@@ -35,6 +35,34 @@
         document.documentElement.classList.remove("dark");
       }
     </script>
+    <style>
+      #ttsWarning {
+        margin-top: 1.5rem;
+        padding: 0.75rem 1rem;
+        border-radius: 0.5rem;
+        border: 1px solid #f59e0b;
+        background: #fffbeb;
+        color: #78350f;
+        font-size: 0.875rem;
+      }
+      #ttsWarning[hidden] { display: none; }
+      .dark #ttsWarning { background: #451a03; border-color: #b45309; color: #fde68a; }
+      #ttsWarning .tts-warning-title { font-weight: 600; }
+      #ttsWarning .tts-warning-hint { margin-top: 0.25rem; opacity: 0.85; }
+      #ttsWarning .tts-warning-list { margin: 0.5rem 0 0 1.25rem; list-style: disc; }
+      #ttsWarning .tts-warning-list li { margin-top: 0.25rem; word-break: break-word; }
+      #ttsWarning .tts-warning-reason { opacity: 0.7; font-size: 0.8125rem; }
+      #ttsWarning .tts-warning-actions { margin-top: 0.75rem; display: flex; gap: 0.5rem; }
+      #ttsWarning button {
+        padding: 0.25rem 0.75rem; border-radius: 0.375rem; font-size: 0.8125rem;
+        font-weight: 600; border: 1px solid transparent; cursor: pointer;
+        background: #d97706; color: #fff;
+      }
+      #ttsWarning button:hover { background: #b45309; }
+      #ttsWarning button.tts-warning-secondary {
+        background: transparent; color: inherit; border-color: currentColor;
+      }
+    </style>
   </head>
   <body class="min-h-screen">
     <div
@@ -258,6 +286,7 @@
               id="error"
               class="mt-6 text-sm text-red-600 dark:text-red-400"
             ></div>
+            <div id="ttsWarning" role="alert" hidden></div>
             <div
               id="timerDisplay"
               class="flex justify-end mt-6 text-xl font-semibold text-blue-600 dark:text-blue-400"

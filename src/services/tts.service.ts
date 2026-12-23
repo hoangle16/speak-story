@@ -1,4 +1,4 @@
-import { Readable } from "stream";
+import { ReportedStream } from "./providers/stream-utils";
 import { TTSOptions, TTSProviderName, Voice } from "../interfaces/tts.interface";
 import * as googleProvider from "./providers/google.provider";
 import * as edgeProvider from "./providers/edge.provider";
@@ -24,7 +24,7 @@ export const getVoices = async (): Promise<Voice[]> => {
   return [...googleVoices, ...edgeVoices];
 };
 
-export const getTTSStream = async (options: TTSOptions): Promise<Readable> => {
+export const getTTSStream = async (options: TTSOptions): Promise<ReportedStream> => {
   const provider = options.provider ?? resolveProvider(options.voiceShortName);
 
   if (provider === "edge") {

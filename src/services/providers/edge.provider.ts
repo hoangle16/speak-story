@@ -6,7 +6,11 @@ import path from "path";
 import { randomUUID } from "crypto";
 import { TTSOptions, Voice } from "../../interfaces/tts.interface";
 import { log } from "../../utils/log";
-import { streamChunksInOrder, splitTextIntoChunks } from "./stream-utils";
+import {
+  streamChunksInOrder,
+  splitTextIntoChunks,
+  ReportedStream,
+} from "./stream-utils";
 
 const EDGE_VOICES: Voice[] = [
   {
@@ -47,10 +51,11 @@ const synthesizeChunkToBuffer = async (
   text: string,
   voiceShortName: string,
   chunkIndex: number,
-  maxRetries: number = 2
-): Promise<Buffer | null> => {
+  maxRetries: number = 3
+): Promise<Buffer> => {
   const lang = voiceShortName.split("-").slice(0, 2).join("-") || "vi-VN";
   const tmpFile = path.join(os.tmpdir(), `edge-tts-${randomUUID()}.mp3`);
+  let lastReason = "unknown error";
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     try {
@@ -69,41 +74,34 @@ const synthesizeChunkToBuffer = async (
       const buffer = await fs.readFile(tmpFile);
 
       if (buffer.byteLength > 0) {
-        log.dev(
-          `[EdgeTTS] Chunk ${chunkIndex + 1} processed successfully: ${buffer.byteLength} bytes`
-        );
         return buffer;
       }
-
-      log.dev(`[EdgeTTS] Chunk ${chunkIndex + 1} returned empty data`);
+      lastReason = "Edge trả về audio rỗng";
     } catch (error) {
-      log.dev(
-        `[EdgeTTS] Error processing chunk ${chunkIndex + 1} (attempt ${attempt}):`,
-        error
+      lastReason = error instanceof Error ? error.message : String(error);
+      log.error(
+        `[EdgeTTS] Chunk ${chunkIndex + 1} attempt ${attempt}/${maxRetries} failed: ${lastReason}`
       );
-
-      if (attempt === maxRetries) {
-        log.error(
-          `[EdgeTTS] Failed to process chunk ${chunkIndex + 1} after ${maxRetries} attempts`
-        );
-        return null;
-      }
-
-      await new Promise((resolve) => setTimeout(resolve, 500 * attempt));
     } finally {
       await fs.unlink(tmpFile).catch(() => {
         // temp file may not exist if synthesis failed before it was created
       });
     }
+
+    if (attempt < maxRetries) {
+      await new Promise((resolve) =>
+        setTimeout(resolve, 1000 * 2 ** (attempt - 1) + Math.random() * 300)
+      );
+    }
   }
 
-  return null;
+  throw new Error(`${lastReason} (sau ${maxRetries} lần thử)`);
 };
 
 export const getTTSStream = async ({
   text,
   voiceShortName,
-}: TTSOptions): Promise<Readable> => {
+}: TTSOptions): Promise<ReportedStream> => {
   const voice = isEdgeVoice(voiceShortName)
     ? (voiceShortName as string)
     : DEFAULT_EDGE_VOICE;

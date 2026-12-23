@@ -1,3 +1,24 @@
+import { insertAt, insertedBefore } from "./splice.js";
+
+// Duration of a standalone mp3 blob, or NaN if the browser can't tell.
+const probeDuration = (bytes) =>
+  new Promise((resolve) => {
+    const audio = new Audio();
+    const url = URL.createObjectURL(new Blob([bytes], { type: "audio/mp3" }));
+    let timer;
+    const done = (d) => {
+      clearTimeout(timer);
+      audio.removeAttribute("src");
+      URL.revokeObjectURL(url);
+      resolve(Number.isFinite(d) ? d : NaN);
+    };
+    timer = setTimeout(() => done(NaN), 3000);
+    audio.preload = "metadata";
+    audio.onloadedmetadata = () => done(audio.duration);
+    audio.onerror = () => done(NaN);
+    audio.src = url;
+  });
+
 export class AudioHandler {
   constructor(audioPlayer, minBufferSize = 64 * 1024) {
     this.audioPlayer = audioPlayer;
@@ -11,6 +32,9 @@ export class AudioHandler {
     this.currentController = null;
     this.isAudioLoaded = false;
     this.TIME_GAP = 5;
+    // Recovered audio that was inserted after the fact (see insertAudio)
+    this.inserted = [];
+    this.insertedBytes = 0;
   }
 
   async reset() {
@@ -35,6 +59,8 @@ export class AudioHandler {
     this.lastUpdate = 0;
     this.playbackStarted = false;
     this.isAudioLoaded = false;
+    this.inserted = [];
+    this.insertedBytes = 0;
 
     if (this.currentBlobUrl) {
       URL.revokeObjectURL(this.currentBlobUrl);
@@ -47,7 +73,7 @@ export class AudioHandler {
     this.isCleaningUp = false;
   }
 
-  updateSource(isAudioLoaded = false) {
+  updateSource(isAudioLoaded = false, forcedTime) {
     if (this.isCleaningUp) return;
 
     const oldUrl = this.currentBlobUrl;
@@ -56,7 +82,7 @@ export class AudioHandler {
       const updatedBlob = new Blob(this.audioChunks, { type: "audio/mp3" });
       this.currentBlobUrl = URL.createObjectURL(updatedBlob);
 
-      const currentTime = this.audioPlayer.currentTime;
+      const currentTime = forcedTime ?? this.audioPlayer.currentTime;
       const wasPlaying = !this.audioPlayer.paused;
       const currentPlaybackRate = this.audioPlayer.playbackRate; // Store current playback rate
 
@@ -110,6 +136,50 @@ export class AudioHandler {
       this.lastUpdate = this.totalBytesReceived;
     }
     return false;
+  }
+
+  /**
+   * Puts audio for passages that were missing back into the right place.
+   * `items` = [{ offset, index, bytes }] where `offset` is a byte position in
+   * the ORIGINAL stream. Keeps the listener at the same point of the story: if
+   * a piece lands before the playhead, the playhead moves by that piece's length.
+   */
+  async insertAudio(items) {
+    if (!items.length || this.isCleaningUp) return;
+    const ordered = [...items].sort(
+      (a, b) => a.offset - b.offset || a.index - b.index
+    );
+
+    const player = this.audioPlayer;
+    const wasLoaded = this.isAudioLoaded;
+    const totalBytes = this.totalBytesReceived + this.insertedBytes;
+    const secPerByte =
+      Number.isFinite(player.duration) && totalBytes > 0
+        ? player.duration / totalBytes
+        : NaN;
+
+    // How far the playhead has to move (timeline before this batch).
+    const prior = this.inserted.slice();
+    let shift = 0;
+    for (const it of ordered) {
+      const posNow = it.offset + insertedBefore(prior, it.offset, it.index);
+      const startsBeforePlayhead =
+        Number.isFinite(secPerByte) && posNow * secPerByte <= player.currentTime;
+      if (startsBeforePlayhead) {
+        const d = await probeDuration(it.bytes);
+        shift += Number.isFinite(d) ? d : it.bytes.length * secPerByte;
+      }
+    }
+    if (this.isCleaningUp) return;
+    const targetTime = player.currentTime + shift;
+
+    for (const it of ordered) {
+      const pos = it.offset + insertedBefore(this.inserted, it.offset, it.index);
+      this.audioChunks = insertAt(this.audioChunks, pos, it.bytes);
+      this.inserted.push({ offset: it.offset, index: it.index, len: it.bytes.length });
+      this.insertedBytes += it.bytes.length;
+    }
+    this.updateSource(wasLoaded, targetTime);
   }
 
   createNewController() {

@@ -2,7 +2,7 @@ import axios from "axios";
 import { Readable } from "stream";
 import { TTSOptions, Voice } from "../../interfaces/tts.interface";
 import { log } from "../../utils/log";
-import { streamChunksInOrder } from "./stream-utils";
+import { streamChunksInOrder, ReportedStream } from "./stream-utils";
 import { splitForGoogle } from "./google-splitter";
 
 // NOTE: Google Translate's "translate_tts" endpoint is an unofficial, reverse
@@ -50,21 +50,22 @@ const processChunkWithRetry = async (
   chunk: string,
   chunkIndex: number,
   totalChunks: number,
-  maxRetries: number = 3
-): Promise<Buffer | null> => {
+  maxRetries: number = 4
+): Promise<Buffer> => {
   const url = buildGoogleTTSUrl(chunk);
+  let lastReason = "unknown error";
+  let waitMs = 0;
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    if (attempt > 1) {
+      log.dev(`[GTTS] Chunk ${chunkIndex + 1}: waiting ${waitMs}ms before attempt ${attempt}`);
+      await delay(waitMs);
+    }
+
     try {
       log.dev(
         `[GTTS] Processing chunk ${chunkIndex + 1}/${totalChunks} (attempt ${attempt})`
       );
-
-      if (attempt > 1) {
-        const delayMs = Math.min(1000 * Math.pow(2, attempt - 1), 5000);
-        log.dev(`[GTTS] Waiting ${delayMs}ms before retry...`);
-        await delay(delayMs);
-      }
 
       const response = await axios.get(url, {
         responseType: "arraybuffer",
@@ -83,47 +84,48 @@ const processChunkWithRetry = async (
       });
 
       if (response.data && response.data.byteLength > 0) {
-        log.dev(
-          `[GTTS] Chunk ${chunkIndex + 1} processed successfully: ${response.data.byteLength} bytes`
-        );
         return Buffer.from(response.data);
       }
-
-      log.dev(`[GTTS] Chunk ${chunkIndex + 1} returned empty data`);
+      lastReason = "Google trả về audio rỗng";
+      waitMs = 1000 * attempt;
     } catch (error) {
       const isAxiosError = axios.isAxiosError(error);
-      const status = isAxiosError ? error.response?.status : "unknown";
-      const statusText = isAxiosError ? error.response?.statusText : "unknown";
+      const status = isAxiosError ? error.response?.status : undefined;
+      lastReason = isAxiosError
+        ? status
+          ? `Google trả về HTTP ${status}`
+          : `lỗi mạng (${error.code ?? error.message})`
+        : String(error);
 
-      log.dev(
-        `[GTTS] Error processing chunk ${chunkIndex + 1} (attempt ${attempt}):`,
-        `Status: ${status} ${statusText}`,
-        isAxiosError && error.response?.data
-          ? `Response: ${error.response.data.toString().substring(0, 200)}`
-          : error
+      log.error(
+        `[GTTS] Chunk ${chunkIndex + 1} attempt ${attempt}/${maxRetries} failed: ${lastReason}`
       );
 
       if (status === 400) {
-        log.error(
-          `[GTTS] Chunk ${chunkIndex + 1} has invalid text, skipping:`,
-          chunk.substring(0, 100)
-        );
-        return null;
+        // Retrying the same text can't help; the caller retries in smaller pieces.
+        throw new Error("Google từ chối đoạn text này (HTTP 400)");
       }
 
-      if (attempt === maxRetries) {
-        log.error(
-          `[GTTS] Failed to process chunk ${chunkIndex + 1} after ${maxRetries} attempts`
+      // Exponential backoff with jitter; rate limiting (429/503) waits longer.
+      waitMs = Math.min(1000 * 2 ** (attempt - 1), 8000) + Math.random() * 300;
+      if (status === 429 || status === 503) {
+        const retryAfter = Number(
+          isAxiosError ? error.response?.headers?.["retry-after"] : NaN
         );
-        return null;
+        waitMs = Math.max(
+          waitMs,
+          Number.isFinite(retryAfter) && retryAfter > 0
+            ? Math.min(retryAfter * 1000, 15000)
+            : 3000 * attempt
+        );
       }
     }
   }
 
-  return null;
+  throw new Error(`${lastReason} (sau ${maxRetries} lần thử)`);
 };
 
-export const getTTSStream = async ({ text }: TTSOptions): Promise<Readable> => {
+export const getTTSStream = async ({ text }: TTSOptions): Promise<ReportedStream> => {
   log.info(`[GTTS] Starting TTS streaming for ${text.length} chars`);
 
   // Google's endpoint has a hard ~200 char limit per request. Split the raw
